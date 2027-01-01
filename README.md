@@ -45,7 +45,7 @@ Input must be UTF-8 or BOM-marked UTF-16. Limits: 8 MiB per transcript and decod
 
 ## Privacy and shortcuts
 
-No accounts, uploads or automatic transcript saves. Only appearance preferences and a session lock are stored under `%LOCALAPPDATA%\Rusty\Minutes.WinUI`. Work stays in memory unless you save, export or copy it. Save sensitive workspaces only to trusted storage; clipboard history and sync are controlled by Windows.
+No accounts, uploads or automatic transcript saves. Appearance preferences, optional update settings and a session lock are stored under `%LOCALAPPDATA%\Rusty\Minutes.WinUI`. Work stays in memory unless you save, export or copy it. Save sensitive workspaces only to trusted storage; clipboard history and sync are controlled by Windows.
 
 | Shortcut | Action |
 | --- | --- |
@@ -55,6 +55,13 @@ No accounts, uploads or automatic transcript saves. Only appearance preferences 
 | Ctrl+S | Save a new workspace |
 | Ctrl+E | Preview the minutes |
 | Ctrl+B | Toggle the sidebar |
+
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
 
 ## Worksets and offline guide
 
