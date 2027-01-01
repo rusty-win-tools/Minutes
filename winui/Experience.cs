@@ -14,11 +14,14 @@ public sealed partial class MainWindow
     private readonly TextBox title = new() { PlaceholderText = "Meeting name", FontSize = 18 };
     private readonly TextBox search = new() { PlaceholderText = "Speaker, timestamp or phrase" };
     private readonly TextBlock sourceInfo = Caption("");
-    private readonly TextBlock turnNumber = Caption("");
+    private readonly TextBlock saveStatus = Caption("");
+    private readonly ListPager turnPager = new("dialogue turns");
+    private readonly DetailPane turnPane = new();
     private readonly TextBlock turnLabel = Heading("Choose a turn");
     private readonly TextBlock original = Paragraph("");
     private readonly ListView turns = List("Dialogue turns");
     private readonly ComboBox links = Choice("Linked suggestions");
+    private readonly Button openLinked = new() { Content = "Review" };
     private readonly ComboBox manualKind = Choice("Manual item type", "Decision", "Action", "Open question", "Date mention");
     private readonly ListView suggestions = List("Review items");
     private readonly ComboBox states = Choice("Review state", "Pending", "Included", "Dismissed", "All states");
@@ -27,26 +30,34 @@ public sealed partial class MainWindow
     private readonly TextBox wording = Editor("Review wording");
     private readonly TextBox owner = new() { PlaceholderText = "Owner (optional)" };
     private readonly TextBox due = new() { PlaceholderText = "Date wording" };
-    private readonly TextBlock reviewNumber = Caption("");
+    private readonly ListPager reviewPager = new("review items");
+    private readonly DetailPane reviewPane = new();
     private readonly TextBlock citation = Caption("");
     private readonly TextBlock quote = Paragraph("");
     private readonly TextBlock why = Paragraph("");
     private readonly TextBlock evidence = Paragraph("");
     private readonly ListView people = List("Follow-up recipients");
     private readonly TextBox draft = Editor("Include an item with an owner to prepare their follow-up.");
-    private readonly TextBlock draftInfo = Caption("");
-    private readonly TextBlock ownerWarning = Paragraph("");
+    private readonly TextBlock draftInfo = Hint("");
+    private readonly TextBlock ownerWarning = Hint("");
+    private readonly DetailPane draftPane = new();
+    private readonly Panel draftActions = RustyUi.Toolbar();
+    private readonly Button draftLinks = new() { Content = "Linked review items" };
     private readonly TextBlock generated = Paragraph("");
     private readonly StackPanel conflict = new() { Spacing = 6 };
     private readonly TextBox minutes = Editor("Include at least one item in Review to preview the minutes.");
     private readonly CheckBox excerpts = new() { Content = "Include source excerpts", IsChecked = true };
-    private readonly TextBlock outputInfo = Caption("");
+    private readonly TextBlock outputInfo = Hint("");
+    private readonly DetailPane minutesPane = new();
+    private readonly Panel outputActions = RustyUi.Toolbar();
     private readonly Grid transcript = new();
     private readonly Grid input = new();
     private readonly Grid workspace = new() { Visibility = Visibility.Collapsed };
     private readonly ProgressBar progress = new();
     private readonly TextBlock progressLabel = Caption("");
     private readonly StackPanel progressPanel = new() { Spacing = 6, Visibility = Visibility.Collapsed };
+    private readonly Button returnToMeeting = new() { Content = "Return to meeting" };
+    private readonly List<Button> meetingCommands = [];
     private static readonly string[] Kinds = ["Decision", "Action", "Question", "Date"];
     private bool busy, binding, loaded, dirty, titleChanged, reviewChanged, draftChanged, stale, cancelAnalysis;
     private int turnPage, reviewPage, turnPages, reviewPages;
@@ -67,27 +78,28 @@ public sealed partial class MainWindow
 
     private static TextBlock Paragraph(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
 
+    private static TextBlock Hint(string text)
+    {
+        var hint = Caption(text);
+        hint.TextWrapping = TextWrapping.Wrap;
+        hint.TextTrimming = TextTrimming.None;
+        return hint;
+    }
+
     private static ListView List(string label)
     {
-        var list = new ListView { IsItemClickEnabled = true };
+        var list = new ListView { IsItemClickEnabled = true, ItemContainerStyle = StyleFor("ResultItem") };
         AutomationProperties.SetName(list, label);
         return list;
     }
 
     private static ComboBox Choice(string name, params string[] options)
     {
-        var picker = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = name };
+        var picker = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0, PlaceholderText = name };
         AutomationProperties.SetName(picker, name);
         foreach (string value in options) picker.Items.Add(value);
         if (options.Length > 0) picker.SelectedIndex = 0;
         return picker;
-    }
-
-    private static StackPanel Bar(params FrameworkElement[] items)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        foreach (var item in items) panel.Children.Add(item);
-        return panel;
     }
 
     private static Grid Layout(int fill, params FrameworkElement[] items)
@@ -102,16 +114,14 @@ public sealed partial class MainWindow
         return grid;
     }
 
-    private static Grid Pair(FrameworkElement left, FrameworkElement right, bool cards = false)
+    private static Grid WithAction(FrameworkElement field, FrameworkElement action)
     {
-        var grid = new Grid { ColumnSpacing = cards ? 14 : 8 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = cards ? 245 : 0 });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(cards ? 2 : 1, GridUnitType.Star) });
-        FrameworkElement first = cards ? Card(left) : left;
-        FrameworkElement second = cards ? Card(right) : right;
-        Grid.SetColumn(second, 1);
-        grid.Children.Add(first);
-        grid.Children.Add(second);
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(action, 1);
+        grid.Children.Add(field);
+        grid.Children.Add(action);
         return grid;
     }
 
@@ -125,70 +135,108 @@ public sealed partial class MainWindow
         foreach (var (box, name) in new[] { (title, "Meeting name"), (search, "Find in transcript"), (paste, "Transcript"),
             (wording, "Wording for the minutes"), (owner, "Owner"), (due, "Date wording"), (draft, "Follow-up text"), (minutes, "Minutes preview") })
             AutomationProperties.SetName(box, name);
-        input.Children.Add(Layout(2, Heading("From transcript to reviewed minutes"),
-            Paragraph("Use speaker labels or timed captions. Offline suggestions need your review. No transcript is saved automatically."),
-            paste, Bar(Command("Analyze text", () => LoadAsync(false), true),
-                ActionButton("Return to meeting", () => { if (loaded) ShowInput(false); else Notify("Open or analyze a transcript first."); return Task.CompletedTask; }))));
+        returnToMeeting.Click += (_, _) => ShowInput(false);
+        var analyze = Command("Analyze text", () => LoadAsync(false), true);
+        ToolTipService.SetToolTip(analyze, "Analyze pasted dialogue (Ctrl+Enter)");
+        input.Children.Add(Layout(1, RustyUi.Inset(new StackPanel { Spacing = 4, Children =
+        {
+            Heading("Paste dialogue or open a file"),
+            Hint("Use speaker labels or timed captions. Open text, WebVTT or SRT, or resume a saved .minutes workspace.")
+        } }), paste, RustyUi.Toolbar(analyze, returnToMeeting),
+            Hint("Analysis runs offline. Review suggestions before including them. No transcript is saved automatically.")));
         sourceInfo.TextWrapping = TextWrapping.Wrap;
         sourceInfo.MaxLines = 2;
+        saveStatus.VerticalAlignment = VerticalAlignment.Center;
         turnLabel.TextWrapping = TextWrapping.Wrap;
         turnLabel.MaxLines = 2;
+        original.FontSize = 16;
+        original.LineHeight = 24;
         manualKind.SelectedIndex = 1;
-        var dialogue = Layout(1, Row(new TextBlock(), search, Command("Find", () => TurnsAsync(0))), turns,
-            Row(Command("Back", () => TurnsAsync(turnPage - 1)), turnNumber, Command("Next", () => TurnsAsync(turnPage + 1))));
-        var source = Layout(2, turnLabel, Row(Caption("Original lines"), new TextBlock(), Command("Copy citation", CopyTurnAsync)),
-            new ScrollViewer { Content = original },
-            Row(new TextBlock(), links, Command("Review", OpenLinkedAsync)),
-            Row(new TextBlock(), manualKind, Command("Add for review", ManualAsync, true)));
-        workspace.Children.Add(Layout(2, title, sourceInfo, Pair(dialogue, source, true)));
+        var find = IconButton("\uE721", "Find in transcript (Enter)");
+        find.Click += async (_, _) => await GuardAsync(() => RunAsync(() => TurnsAsync(0)));
+        var dialogue = Layout(1, WithAction(search, find), turns,
+            turnPager.Build(step => GuardAsync(() => RunAsync(() => TurnsAsync(turnPage + step)))));
+        openLinked.Click += async (_, _) => await GuardAsync(() => RunAsync(OpenLinkedAsync));
+        var source = Layout(2, WithAction(Heading("Original lines"), Command("Copy citation", CopyTurnAsync)), turnLabel,
+            RustyUi.Inset(new ScrollViewer { Content = original }), WithAction(links, openLinked),
+            WithAction(manualKind, Command("Add for review", ManualAsync, true)));
+        workspace.Children.Add(Layout(2, WithAction(title, saveStatus), sourceInfo, Split(dialogue, turnPane.Host(source), 350)));
         transcript.Children.Add(input);
         transcript.Children.Add(workspace);
-        progressPanel.Children.Add(Row(new TextBlock(), progressLabel, ActionButton("Cancel analysis", () =>
+        progressLabel.VerticalAlignment = VerticalAlignment.Center;
+        progressPanel.Children.Add(WithAction(progressLabel, ActionButton("Cancel analysis", () =>
         {
             cancelAnalysis = true;
             progressLabel.Text = "Cancelling…";
             return Task.CompletedTask;
         })));
         progressPanel.Children.Add(progress);
-        Button Save() => Command("Save workspace", SaveAsync);
-        Button History() => Command("Undo / redo", HistoryAsync);
+        AutomationProperties.SetName(progress, "Transcript analysis");
+        Button MeetingCommand(string label, Func<Task> action)
+        {
+            var command = Command(label, action);
+            meetingCommands.Add(command);
+            return command;
+        }
+        Button Save() => MeetingCommand("Save workspace", SaveAsync);
+        Button History() => MeetingCommand("Undo / redo", HistoryAsync);
         AddPage("Transcript", "\uE8A5", Layout(1, progressPanel, transcript),
-            () => !busy && turnId is int id ? RunAsync(() => TurnAsync(id)) : Task.CompletedTask, Bar(
-            ActionButton("Paste", () => { ShowInput(true); return Task.CompletedTask; }),
+            () => !busy && turnId is int id ? RunAsync(() => TurnAsync(id)) : Task.CompletedTask, RustyUi.Toolbar(
+            ActionButton("Paste", () => { ShowInput(true); paste.Focus(FocusState.Keyboard); return Task.CompletedTask; }),
             Command("Open", () => LoadAsync(true)), History(), Save()));
 
-        var list = Layout(1, Pair(states, types), suggestions,
-            Row(Command("Back", () => ItemsAsync(reviewPage - 1)), reviewNumber, Command("Next", () => ItemsAsync(reviewPage + 1))));
+        var list = Layout(1, RustyUi.Pair(states, types, 268, .85), suggestions,
+            reviewPager.Build(step => GuardAsync(() => RunAsync(() => ItemsAsync(reviewPage + step)))));
         var sourceLines = new Expander
         {
-            Header = "Original lines and recognition cue", HorizontalAlignment = HorizontalAlignment.Stretch,
-            Content = new ScrollViewer { MaxHeight = 145, Content = Layout(-1, why, evidence) }
+            Header = "Recognition cue and original lines", HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = new ScrollViewer { MaxHeight = 150, Content = Layout(-1, why, RustyUi.Inset(evidence)) }
         };
         Button Decision(string label, string state, bool primary = false) =>
             ActionButton(label, () => RunAsync(() => ReviewAsync(state), flushReview: false), primary);
         var speakers = Command("…", SpeakerAsync);
         AutomationProperties.SetName(speakers, "Choose a speaker as owner");
         ToolTipService.SetToolTip(speakers, "Choose a speaker as owner");
-        var edit = Layout(4, Row(kind, citation, Command("View source", ViewSourceAsync)),
-            new ScrollViewer { MaxHeight = 85, Content = quote }, sourceLines,
-            Pair(Row(new TextBlock(), owner, speakers), due), wording,
-            Bar(Decision("Include & next", "Included", true), Decision("Dismiss", "Dismissed"), Decision("Reopen", "Pending")));
-        AddPage("Review", "\uE73A", Pair(list, edit, true), () => RefreshAsync(() => ItemsAsync(reviewPage)), Bar(History(), Save()));
+        citation.VerticalAlignment = VerticalAlignment.Center;
+        citation.TextWrapping = TextWrapping.Wrap;
+        citation.MaxLines = 2;
+        quote.FontSize = 15;
+        var fields = RustyUi.Pair(kind, RustyUi.Cells((WithAction(owner, speakers), 1.45), (due, 1)), 490, .48);
+        var include = Decision("Include & next", "Included", true);
+        ToolTipService.SetToolTip(include, "Include this item in the minutes (Ctrl+Enter)");
+        var edit = Layout(4, WithAction(citation, Command("View source", ViewSourceAsync)),
+            RustyUi.Inset(new ScrollViewer { MaxHeight = 72, Content = quote }), sourceLines, fields, wording,
+            RustyUi.Toolbar(include, Decision("Dismiss", "Dismissed"), Decision("Reopen", "Pending")));
+        AddPage("Review", "\uE73A", Split(list, reviewPane.Host(edit), 395, sourceLines),
+            () => RefreshAsync(() => ItemsAsync(reviewPage)), RustyUi.Toolbar(History(), Save()));
 
-        conflict.Children.Add(Paragraph("Included items changed. Compare the new suggestion before copying or exporting."));
-        conflict.Children.Add(new ScrollViewer { Content = generated, MaxHeight = 110 });
-        conflict.Children.Add(Command("Keep my edited draft", () => ResolveAsync("keep"), true));
+        conflict.Children.Add(RustyUi.Inset(new StackPanel { Spacing = 8, Children =
+        {
+            Heading("Included items changed"), Hint("Compare this new suggestion with your edited draft before copying or exporting."),
+            new ScrollViewer { Content = generated, MaxHeight = 120 },
+            RustyUi.Toolbar(Command("Keep my edited draft", () => ResolveAsync("keep"), true),
+                Command("Reset to suggestion", () => ResolveAsync("reset")))
+        } }));
         conflict.Visibility = Visibility.Collapsed;
-        var follow = Layout(2, draftInfo, conflict, draft, Bar(Command("Reset", () => ResolveAsync("reset")),
-            Command("Copy", () => OutputAsync(true, false)), Command("Export text", () => OutputAsync(true, true))));
-        AddPage("Follow-ups", "\uE715", Pair(Layout(1, Heading("Recipients"), people, ownerWarning,
-            Command("Linked review items", LinksAsync), Caption("Drafts only. Nothing is sent.")), follow, true),
-            () => RefreshAsync(DraftsAsync), Bar(History(), Save()));
+        draftActions.Children.Add(Command("Reset", () => ResolveAsync("reset")));
+        draftActions.Children.Add(Command("Copy", () => OutputAsync(true, false)));
+        draftActions.Children.Add(Command("Export text", () => OutputAsync(true, true)));
+        var follow = Layout(2, draftInfo, conflict, draft, draftActions);
+        draftLinks.Click += async (_, _) => await GuardAsync(() => RunAsync(LinksAsync));
+        var recipients = RustyUi.Cells((Heading("Recipients"), 3), (RustyUi.Cell("Items", true, true), 1));
+        recipients.Padding = new Thickness(12, 0, 14, 0);
+        AddPage("Follow-ups", "\uE715", Split(Layout(1, recipients, people, ownerWarning,
+            draftLinks, Hint("Drafts only. Nothing is sent.")), draftPane.Host(follow), 310, conflict),
+            () => RefreshAsync(DraftsAsync), RustyUi.Toolbar(History(), Save()));
         minutes.IsReadOnly = true;
-        AddPage("Minutes", "\uE8A9", Layout(1, Row(excerpts, outputInfo, new TextBlock()), minutes,
-            Paragraph("The export includes the source path or pasted-text label. It does not save your workspace.")),
-            () => RefreshAsync(PreviewAsync), Bar(Command("Copy", () => OutputAsync(false, false)),
-                Command("Export text", () => OutputAsync(false, true), true), Save()));
+        outputActions.Children.Add(Command("Copy", () => OutputAsync(false, false)));
+        outputActions.Children.Add(Command("Export text", () => OutputAsync(false, true), true));
+        outputActions.Visibility = Visibility.Collapsed;
+        outputInfo.VerticalAlignment = VerticalAlignment.Center;
+        AddPage("Minutes", "\uE8A9", Layout(1, RustyUi.Pair(outputInfo, excerpts, 520, 1.45), minutesPane.Host(minutes),
+            Hint("The export includes the source path or pasted-text label. It does not save your workspace.")),
+            () => RefreshAsync(PreviewAsync), RustyUi.Toolbar(outputActions, Save()));
 
         turns.ItemClick += async (_, e) =>
         {
@@ -209,7 +257,7 @@ public sealed partial class MainWindow
             if (binding || itemId == null) return;
             reviewChanged = dirty = true;
             Status();
-            citation.Text = "Edited  ·  pending review";
+            citation.Text = $"Edited · pending review  ·  {citation.Tag}";
         }
         kind.SelectionChanged += (_, _) => MarkReview();
         foreach (var box in new[] { wording, owner, due }) box.TextChanging += (_, _) => MarkReview();
@@ -262,8 +310,11 @@ public sealed partial class MainWindow
         Status();
     }
 
-    private void Status() =>
+    private void Status()
+    {
         Title = $"{(dirty || paste.Text.Length > 0 ? "*" : "")}{(loaded ? title.Text : "Meeting")} — Rusty Minutes";
+        saveStatus.Text = dirty ? "Unsaved changes" : paste.Text.Length > 0 ? "Paste not saved" : "Workspace saved";
+    }
 
     private void ShowInput(bool show)
     {
@@ -276,7 +327,12 @@ public sealed partial class MainWindow
         title.IsReadOnly = paste.IsReadOnly = busy;
         owner.IsReadOnly = wording.IsReadOnly = due.IsReadOnly = busy || itemId == null;
         kind.IsEnabled = !busy && itemId != null;
-        states.IsEnabled = types.IsEnabled = excerpts.IsEnabled = !busy;
+        states.IsEnabled = types.IsEnabled = excerpts.IsEnabled = loaded && !busy;
+        links.IsEnabled = openLinked.IsEnabled = !busy && links.Items.Count > 0;
+        draftLinks.IsEnabled = !busy && recipient != null;
+        returnToMeeting.Visibility = ShowIf(loaded);
+        returnToMeeting.IsEnabled = !busy;
+        foreach (var command in meetingCommands) command.Visibility = ShowIf(loaded);
         draft.IsReadOnly = busy || recipient == null;
         turns.IsEnabled = suggestions.IsEnabled = people.IsEnabled = !busy;
     }
@@ -409,12 +465,12 @@ public sealed partial class MainWindow
         foreach (var row in result.GetProperty("rows").EnumerateArray())
         {
             int id = row.GetProperty("id").GetInt32();
-            var caption = Paragraph(row.GetProperty("summary").ToString());
-            caption.IsTextSelectionEnabled = false;
-            caption.MaxLines = 3;
-            caption.TextTrimming = TextTrimming.CharacterEllipsis;
-            var item = new ListViewItem { Tag = id, Content = Layout(-1, Caption(row.GetProperty("label").ToString()), caption),
-                HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(8) };
+            var label = RustyUi.Cell(row.GetProperty("label").ToString(), muted: true);
+            var summary = RustyUi.Cell(row.GetProperty("summary").ToString());
+            summary.TextWrapping = TextWrapping.Wrap;
+            summary.MaxLines = 3;
+            var item = new ListViewItem { Tag = id, Content = new StackPanel { Spacing = 4, Children = { label, summary } } };
+            AutomationProperties.SetName(item, $"{label.Text}: {summary.Text}");
             list.Items.Add(item);
             if (preferred == id) list.SelectedItem = item;
         }
@@ -440,21 +496,29 @@ public sealed partial class MainWindow
         var result = await CallAsync(new { op = "turns", page, query = search.Text, select = preferred });
         turnPage = result.GetProperty("page").GetInt32();
         turnPages = result.GetProperty("pages").GetInt32();
-        turnNumber.Text = $"{turnPage + 1} / {turnPages}";
+        turnPager.Update(result);
         turnId = FillList(turns, result, preferred);
         if (turnId is int id) await TurnAsync(id);
-        else { turnLabel.Text = "No matching dialogue"; original.Text = ""; links.Items.Clear(); }
+        else
+        {
+            original.Text = "";
+            links.Items.Clear();
+            turnPane.Explain("\uE721", "No matching dialogue", "Search for a different speaker or phrase, or clear the search and press Enter.");
+        }
     }
 
     private async Task TurnAsync(int id)
     {
         var turn = await CallAsync(new { op = "turn", id });
         turnId = id;
+        turnPane.Show();
         turnLabel.Text = turn.GetProperty("label").ToString();
+        ToolTipService.SetToolTip(turnLabel, turnLabel.Text);
         original.Text = turn.GetProperty("original").ToString();
         links.Items.Clear();
         foreach (var row in turn.GetProperty("linked").EnumerateArray())
             links.Items.Add(new ComboBoxItem { Tag = row.GetProperty("id").GetInt32(), Content = $"{row.GetProperty("kind")} · {row.GetProperty("state")}" });
+        links.PlaceholderText = links.Items.Count == 0 ? "No linked suggestions" : "Linked suggestions";
         if (links.Items.Count != 0) links.SelectedIndex = 0;
     }
 
@@ -485,14 +549,18 @@ public sealed partial class MainWindow
 
     private async Task ItemsAsync(int page, int? after = null)
     {
-        if (!loaded) { quote.Text = "Analyze a transcript first."; return; }
+        if (!loaded)
+        {
+            reviewPane.Explain("\uE8A5", "No meeting open", "Analyze dialogue or open a workspace in Transcript to start reviewing items.");
+            return;
+        }
         if (page < 0 || (page != 0 && page >= reviewPages && reveal == null)) return;
         var result = await CallAsync(new { op = "items", page, select = reveal, after,
             state = states.SelectedIndex == 3 ? null : states.SelectedItem as string,
             kind = types.SelectedIndex == 0 ? null : types.SelectedItem as string });
         reviewPage = result.GetProperty("page").GetInt32();
         reviewPages = result.GetProperty("pages").GetInt32();
-        reviewNumber.Text = $"{reviewPage + 1} / {reviewPages}";
+        reviewPager.Update(result);
         int? selected = result.GetProperty("selected").ValueKind == JsonValueKind.Number ? result.GetProperty("selected").GetInt32() : null;
         itemId = FillList(suggestions, result, selected);
         reveal = null;
@@ -500,8 +568,8 @@ public sealed partial class MainWindow
         else
         {
             sourceTurn = null;
-            quote.Text = "No matching items. Change filters or add one from Transcript.";
-            citation.Text = why.Text = evidence.Text = wording.Text = owner.Text = due.Text = "";
+            reviewPane.Explain("\uE73A", "No matching items", "Try All states and All types, or choose Add for review on a turn in Transcript.");
+            citation.Text = quote.Text = why.Text = evidence.Text = wording.Text = owner.Text = due.Text = "";
         }
     }
 
@@ -513,8 +581,10 @@ public sealed partial class MainWindow
         try
         {
             itemId = id;
+            reviewPane.Show();
             sourceTurn = item.GetProperty("turn").GetInt32();
             citation.Text = result.GetProperty("label").ToString();
+            citation.Tag = citation.Text;
             ToolTipService.SetToolTip(citation, citation.Text);
             quote.Text = $"“{item.GetProperty("quote")}”";
             why.Text = item.GetProperty("why").ToString();
@@ -546,22 +616,42 @@ public sealed partial class MainWindow
     private async Task DraftsAsync()
     {
         people.Items.Clear();
-        if (!loaded) return;
+        if (!loaded)
+        {
+            draftPane.Explain("\uE715", "No meeting open", "Open a meeting in Transcript, then include items with an owner in Review.");
+            return;
+        }
         int unassigned = (await CallAsync(new { op = "overview" })).GetProperty("unassigned").GetInt32();
-        ownerWarning.Text = unassigned == 0 ? "" : $"{unassigned} actions lack an owner and appear only in the minutes.";
+        ownerWarning.Text = unassigned == 1 ? "One action lacks an owner and appears only in the minutes." :
+            $"{unassigned:N0} actions lack an owner and appear only in the minutes.";
         ownerWarning.Visibility = ShowIf(unassigned > 0);
         var result = await CallAsync(new { op = "drafts" });
         foreach (var person in result.EnumerateArray())
         {
             string key = person.GetProperty("key").ToString();
-            var item = new ListViewItem { Tag = key, Content = $"{person.GetProperty("name")}  ·  {person.GetProperty("count")}" +
-                (person.GetProperty("stale").GetBoolean() ? "  ·  Review" : person.GetProperty("edited").GetBoolean() ? "  ·  Edited" : "  ·  Generated") };
+            string name = person.GetProperty("name").ToString();
+            string state = person.GetProperty("stale").GetBoolean() ? "Needs review" :
+                person.GetProperty("edited").GetBoolean() ? "Edited" : "Generated";
+            int count = person.GetProperty("count").GetInt32();
+            var recipientLabel = new StackPanel { Spacing = 3, Children = { RustyUi.Cell(name), Caption(state) } };
+            var item = new ListViewItem
+            {
+                Tag = key, Content = RustyUi.Cells((recipientLabel, 3), (RustyUi.Cell($"{count:N0}", numeric: true), 1))
+            };
+            AutomationProperties.SetName(item, $"{name}, {count} items, {state}");
             people.Items.Add(item);
             if (key == recipient) people.SelectedItem = item;
         }
         if (people.SelectedIndex == -1 && people.Items.Count > 0) people.SelectedIndex = 0;
         if (people.SelectedItem is ListViewItem { Tag: string who }) await DraftAsync(who);
-        else { recipient = null; draft.Text = draftInfo.Text = ""; conflict.Visibility = Visibility.Collapsed; }
+        else
+        {
+            recipient = null;
+            stale = false;
+            draft.Text = draftInfo.Text = "";
+            conflict.Visibility = Visibility.Collapsed;
+            draftPane.Explain("\uE715", "No follow-ups yet", "Assign an owner to an item and include it in Review. Each person gets a separate draft.");
+        }
     }
 
     private async Task DraftAsync(string key)
@@ -571,11 +661,13 @@ public sealed partial class MainWindow
         try
         {
             recipient = key;
+            draftPane.Show();
             draftInfo.Text = $"To: {result.GetProperty("recipient")}  ·  Edit and verify before copying";
             draft.Text = result.GetProperty("text").ToString();
             generated.Text = result.GetProperty("generated").ToString();
             stale = result.GetProperty("stale").GetBoolean();
             conflict.Visibility = ShowIf(stale);
+            draftActions.Visibility = ShowIf(!stale);
         }
         finally { binding = false; }
     }
@@ -593,12 +685,26 @@ public sealed partial class MainWindow
     private async Task PreviewAsync()
     {
         minutes.Text = "";
-        if (!loaded) return;
+        outputActions.Visibility = Visibility.Collapsed;
+        if (!loaded)
+        {
+            minutesPane.Explain("\uE8A5", "No meeting open", "Open a meeting or analyze pasted text in Transcript first.");
+            return;
+        }
         var info = await CallAsync(new { op = "overview" });
-        outputInfo.Text = $"{info.GetProperty("included")} included  ·  {info.GetProperty("pending")} pending";
-        if (info.GetProperty("included").GetInt32() == 0) return;
+        int included = info.GetProperty("included").GetInt32();
+        int pending = info.GetProperty("pending").GetInt32();
+        int dismissed = info.GetProperty("total").GetInt32() - included - pending;
+        outputInfo.Text = $"{included:N0} included  ·  {pending:N0} pending  ·  {dismissed:N0} dismissed";
+        if (included == 0)
+        {
+            minutesPane.Explain("\uE73A", "Nothing included yet", "Choose Include & next in Review to add an item. Pending and dismissed items are left out.");
+            return;
+        }
         var result = await CallAsync(new { op = "output", quotes = excerpts.IsChecked == true });
         minutes.Text = result.GetProperty("text").ToString();
+        minutesPane.Show();
+        outputActions.Visibility = Visibility.Visible;
     }
 
     private async Task OutputAsync(bool personal, bool export)
